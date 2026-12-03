@@ -1,0 +1,236 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPasswordUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function isTeacher() {
+      return isPasswordUser()
+        && exists(/databases/$(database)/documents/app_meta/teacher)
+        && get(/databases/$(database)/documents/app_meta/teacher).data.uid == request.auth.uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSubmissionId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'title', 'durationMinutes', 'language', 'published',
+          'totalMarks', 'questionCount', 'teacherUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'durationMinutes', 'language', 'published',
+          'totalMarks', 'questionCount', 'teacherUid', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.language in ['bn', 'en']
+        && data.published is bool
+        && data.totalMarks is number && data.totalMarks >= 0 && data.totalMarks <= 10000
+        && data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 500
+        && data.teacherUid is string && data.teacherUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data, examId) {
+      return data.keys().hasAll([
+          'examId', 'order', 'type', 'marks', 'stem', 'questionText',
+          'options', 'correctIndex', 'subQuestions', 'explanation', 'imageBase64',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'examId', 'order', 'type', 'marks', 'stem', 'questionText',
+          'options', 'correctIndex', 'subQuestions', 'explanation', 'imageBase64',
+          'createdAt', 'updatedAt'
+        ])
+        && data.examId is string && data.examId == examId
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.type in ['mcq', 'short', 'creative']
+        && data.marks is number && data.marks >= 0 && data.marks <= 1000
+        && data.stem is string && data.stem.size() <= 15000
+        && data.questionText is string && data.questionText.size() <= 15000
+        && data.options is list
+        && data.correctIndex is number
+        && data.subQuestions is list
+        && (
+          (data.type == 'mcq' && data.options.size() == 4 && data.correctIndex >= 0 && data.correctIndex <= 3 && data.subQuestions.size() == 0) ||
+          (data.type == 'short' && data.options.size() == 0 && data.correctIndex == -1 && data.subQuestions.size() == 0) ||
+          (data.type == 'creative' && data.options.size() == 0 && data.correctIndex == -1 && data.subQuestions.size() == 4)
+        )
+        && data.explanation is string && data.explanation.size() <= 15000
+        && data.imageBase64 is string && data.imageBase64.size() <= 350000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'examId', 'examTitle', 'studentUid', 'studentName', 'status',
+          'startedAt', 'submittedAt', 'mcqAnswers', 'mcqScore', 'mcqTotal',
+          'manualScores', 'questionFeedback', 'manualTotal', 'totalScore',
+          'teacherComment', 'autoSubmitted'
+        ])
+        && data.keys().hasOnly([
+          'examId', 'examTitle', 'studentUid', 'studentName', 'status',
+          'startedAt', 'submittedAt', 'mcqAnswers', 'mcqScore', 'mcqTotal',
+          'manualScores', 'questionFeedback', 'manualTotal', 'totalScore',
+          'teacherComment', 'autoSubmitted'
+        ])
+        && data.examId is string && isValidId(data.examId)
+        && data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 250
+        && data.studentUid is string && data.studentUid.size() >= 1 && data.studentUid.size() <= 128
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.status in ['in_progress', 'submitted', 'graded']
+        && data.startedAt is timestamp
+        && (data.submittedAt == null || data.submittedAt is timestamp)
+        && data.mcqAnswers is map && data.mcqAnswers.size() <= 500
+        && data.mcqScore is number && data.mcqScore >= 0 && data.mcqScore <= 10000
+        && data.mcqTotal is number && data.mcqTotal >= 0 && data.mcqTotal <= 10000
+        && data.manualScores is map && data.manualScores.size() <= 500
+        && data.questionFeedback is map && data.questionFeedback.size() <= 500
+        && data.manualTotal is number && data.manualTotal >= 0 && data.manualTotal <= 10000
+        && data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 20000
+        && data.teacherComment is string && data.teacherComment.size() <= 5000
+        && data.autoSubmitted is bool;
+    }
+
+    // Single-teacher lock document: claimed automatically on first teacher login
+    match /app_meta/teacher {
+      allow get: if isSignedIn();
+      allow create: if isPasswordUser()
+        && !exists(/databases/$(database)/documents/app_meta/teacher)
+        && incoming().keys().hasAll(['uid', 'email', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'createdAt'])
+        && incoming().uid == request.auth.uid
+        && incoming().email is string && incoming().email.size() <= 250
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Exams & per-question subcollection
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && (isTeacher() || (isSignedIn() && existing().published == true));
+      allow list: if isTeacher() || (isSignedIn() && existing().published == true);
+
+      allow create: if isValidId(examId)
+        && isTeacher()
+        && isValidExam(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(examId)
+        && isTeacher()
+        && isValidExam(incoming())
+        && incoming().teacherUid == existing().teacherUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(examId) && isTeacher();
+
+      match /questions/{questionId} {
+        allow get, list: if isValidId(examId)
+          && (isTeacher() || (isSignedIn() && get(/databases/$(database)/documents/exams/$(examId)).data.published == true));
+
+        allow create: if isValidId(examId) && isValidId(questionId)
+          && isTeacher()
+          && exists(/databases/$(database)/documents/exams/$(examId))
+          && isValidQuestion(incoming(), examId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(examId) && isValidId(questionId)
+          && isTeacher()
+          && isValidQuestion(incoming(), examId)
+          && incoming().examId == existing().examId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(examId) && isValidId(questionId) && isTeacher();
+      }
+    }
+
+    // Student submissions (ID must be <examId>_<studentUid>)
+    match /submissions/{submissionId} {
+      allow get: if isValidSubmissionId(submissionId)
+        && (isTeacher() || (isSignedIn() && existing().studentUid == request.auth.uid));
+
+      allow list: if isTeacher()
+        || (isSignedIn() && existing().studentUid == request.auth.uid);
+
+      allow create: if isValidSubmissionId(submissionId)
+        && isSignedIn()
+        && submissionId == incoming().examId + '_' + request.auth.uid
+        && isValidSubmission(incoming())
+        && incoming().studentUid == request.auth.uid
+        && incoming().status == 'in_progress'
+        && incoming().startedAt == request.time
+        && incoming().submittedAt == null
+        && incoming().mcqScore == 0
+        && incoming().manualTotal == 0
+        && incoming().totalScore == 0
+        && incoming().manualScores.size() == 0
+        && incoming().questionFeedback.size() == 0
+        && incoming().teacherComment == ''
+        && incoming().autoSubmitted == false
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && get(/databases/$(database)/documents/exams/$(incoming().examId)).data.published == true;
+
+      allow update: if isValidSubmissionId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().examId == existing().examId
+        && incoming().studentUid == existing().studentUid
+        && incoming().startedAt == existing().startedAt
+        && incoming().studentName == existing().studentName
+        && (
+          // Teacher grading / adding feedback
+          (
+            isTeacher()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'manualScores', 'questionFeedback', 'manualTotal',
+              'totalScore', 'teacherComment', 'status'
+            ])
+          )
+          ||
+          // Student updating MCQ answers or submitting while in_progress
+          (
+            isSignedIn()
+            && existing().studentUid == request.auth.uid
+            && existing().status == 'in_progress'
+            && incoming().status in ['in_progress', 'submitted']
+            && (incoming().status == 'in_progress' || incoming().submittedAt == request.time)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'mcqAnswers', 'mcqScore', 'mcqTotal', 'totalScore',
+              'status', 'submittedAt', 'autoSubmitted'
+            ])
+          )
+        );
+
+      allow delete: if isValidSubmissionId(submissionId) && isTeacher();
+    }
+  }
+}
